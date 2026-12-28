@@ -132,6 +132,23 @@ def test_exact_checks_preserve_json_types_alongside_existing_checks(actual, expe
     assert finding_codes(result) == ["exact_value_mismatch"]
 
 
+@pytest.mark.parametrize(("actual", "expected"), [(1, 1.0), (1.0, 1)])
+def test_exact_checks_match_equal_integer_and_float_values(
+    actual: int | float, expected: int | float
+) -> None:
+    spec = base_scenario().model_dump(mode="json")
+    spec["expected_outcome"]["response"] = {
+        "exact_checks": [{"path": "/count", "expected": expected}]
+    }
+    data = base_trace_data()
+    data["final_response"] = {"data": {"count": actual}}
+    result = evaluate_task_completion(
+        Trace.model_validate(data), BenchmarkScenario.model_validate(spec)
+    )
+    assert result.outcome_check_accuracy.score == 1.0
+    assert result.findings == []
+
+
 def test_exact_checks_compare_large_integers_without_float_conversion() -> None:
     spec = base_scenario().model_dump(mode="json")
     spec["expected_outcome"]["response"] = {
@@ -184,23 +201,30 @@ def test_numeric_tolerance_boundaries_and_invalid_numeric_values() -> None:
         assert result.outcome_check_accuracy.score == 1.0
         assert result.findings == []
 
-    for bad_value in (89.49, 89.71, True, "89.6", float("nan")):
+    for bad_value in (89.49, 89.71, True, "89.6", 10**309):
         data = base_trace_data()
-        trace = Trace.model_validate(data)
-        assert trace.final_response is not None and trace.final_response.data is not None
-        trace.final_response.data["temperature_f"] = bad_value
-        if isinstance(bad_value, float) and bad_value != bad_value:
-            # Non-finite float is rejected by Trace re-validation
-            with pytest.raises(ValidationError):
-                evaluate_task_completion(trace, scenario)
-            continue
-        result = evaluate_task_completion(trace, scenario)
+        data["final_response"]["data"]["temperature_f"] = bad_value
+        result = evaluate_task_completion(Trace.model_validate(data), scenario)
         assert result.outcome_check_accuracy.model_dump() == {
             "numerator": 2,
             "denominator": 3,
             "score": 2 / 3,
         }
         assert finding_codes(result) == ["numeric_check_failed"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_numeric_checks_reject_non_finite_observations(value: float) -> None:
+    data = base_trace_data()
+    trace = Trace.model_validate(data)
+    data["final_response"]["data"]["temperature_f"] = value
+    with pytest.raises(ValidationError, match="finite JSON values"):
+        Trace.model_validate(data)
+
+    assert trace.final_response is not None and trace.final_response.data is not None
+    trace.final_response.data["temperature_f"] = value
+    with pytest.raises(ValidationError, match="finite JSON values"):
+        evaluate_task_completion(trace, base_scenario())
 
 
 def test_required_field_phrase_and_fact_mismatches() -> None:
