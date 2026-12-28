@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -35,7 +35,7 @@ from evalforge.evaluators.tool_selection import (
     ToolSelectionResult,
     evaluate_tool_selection,
 )
-from evalforge.loaders import iter_traces_jsonl, load_benchmark, load_trace
+from evalforge.loaders import load_benchmark, load_trace
 from evalforge.schemas import (
     BenchmarkScenario,
     CoreDimension,
@@ -606,6 +606,53 @@ def evaluate_manifest(
     return _build_report(results, evaluated_at=evaluated_at)
 
 
+class JsonlValidationError(ValueError):
+    """All invalid trace lines and the warnings from valid traces in the same file."""
+
+    def __init__(self, errors: list[str], warnings: list[str]) -> None:
+        super().__init__("\n".join(errors))
+        self.errors = errors
+        self.warnings = warnings
+
+
+def _validate_jsonl(path: Path, scenarios: Mapping[str, BenchmarkScenario] | None) -> list[str]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    with path.open("rb") as stream:
+        for number, raw in enumerate(stream, start=1):
+            if not raw.strip():
+                continue
+            try:
+                trace = _load_trace_line(raw, line_number=number, source=path)
+            except RecursionError:
+                errors.append(f"{path}:{number}: JSON nesting is too deep")
+                continue
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+
+            matched = None
+            if scenarios is not None:
+                matched = scenarios.get(trace.scenario_id)
+                if matched is None:
+                    errors.append(
+                        f"{path}:{number}: no scenario supplied for {trace.scenario_id!r}"
+                    )
+                    continue
+                try:
+                    validate_trace_against_scenario(trace, matched)
+                except ValueError as exc:
+                    errors.append(f"{path}:{number}: {exc}")
+                    continue
+
+            for warning in collect_trace_warnings(trace, matched):
+                warnings.append(f"[{trace.trace_id}] {warning.code}: {warning.message}")
+
+    if errors:
+        raise JsonlValidationError(errors, warnings)
+    return warnings
+
+
 def validate_inputs(
     *,
     scenario_path: str | Path | None = None,
@@ -633,14 +680,7 @@ def validate_inputs(
         if benchmarks_dir is not None:
             scenarios = load_benchmarks_directory(benchmarks_dir)
         if traces_jsonl_path is not None:
-            loaded_traces: Iterable[Trace] = iter_traces_jsonl(
-                traces_jsonl_path,
-                scenarios=scenarios,
-            )
-            for trace in loaded_traces:
-                matched = scenarios.get(trace.scenario_id) if scenarios is not None else None
-                for warning in collect_trace_warnings(trace, matched):
-                    warnings.append(f"[{trace.trace_id}] {warning.code}: {warning.message}")
+            return _validate_jsonl(Path(traces_jsonl_path), scenarios)
         return warnings
 
     single_scenario: BenchmarkScenario | None = None

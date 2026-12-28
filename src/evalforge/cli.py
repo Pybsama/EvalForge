@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from evalforge.reporting import format_report_json, format_report_markdown
 from evalforge.runner import (
     EvaluationRunReport,
+    JsonlValidationError,
     evaluate_files,
     evaluate_jsonl,
     evaluate_manifest,
@@ -98,6 +99,12 @@ def _handle_validate(args: argparse.Namespace) -> int:
             traces_jsonl_path=args.traces,
             manifest_path=args.manifest,
         )
+    except JsonlValidationError as exc:
+        for warning in exc.warnings:
+            print(f"Warning: {warning}")
+        for error in exc.errors:
+            print(f"Validation error: {error}", file=sys.stderr)
+        return 2
     except (OSError, ValidationError, ValueError) as exc:
         print(f"Validation error: {exc}", file=sys.stderr)
         return 2

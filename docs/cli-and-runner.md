@@ -26,6 +26,7 @@ formatters, a standard-library CLI, and an offline benchmark suite covering all 
 
 ```shell
 evalforge validate --manifest benchmarks/manifest.json
+evalforge validate --benchmarks benchmarks --traces benchmarks/traces.jsonl
 evalforge run --manifest benchmarks/manifest.json --format markdown
 evalforge run --benchmarks benchmarks --traces benchmarks/traces.jsonl --format json --output report.json
 evalforge run --scenario benchmarks/task_completion/weather-chennai-convert-001.json --trace tests/fixtures/weather_trace.json
@@ -33,7 +34,12 @@ evalforge run --scenario benchmarks/task_completion/weather-chennai-convert-001.
 
 You can also invoke the CLI via `python -m evalforge`.
 
+`validate --traces` checks every nonblank line. Each invalid trace is reported on stderr
+with its file path and one-based line number. With `--benchmarks`, validation also checks
+each trace against its scenario. Warnings from valid traces still appear on stdout even
+if other lines fail. The Python iterator `iter_traces_jsonl` still stops at the first error.
+
 Exit codes:
 - `0`: validation succeeded, or all run cases have `status == "evaluated"`.
 - `1`: `run` completed with one or more `validation_error` or `execution_error` cases.
-- `2`: invalid CLI arguments, unreadable files, or top-level manifest/directory load failure.
+- `2`: invalid CLI arguments, unreadable files, or validation errors (including invalid JSONL lines).
