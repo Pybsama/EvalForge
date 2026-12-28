@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
 from typing import Any
 
 from evalforge.runner import CaseEvaluationResult, EvaluationRunReport
@@ -73,6 +75,38 @@ def _extract_metrics(
     return [(key, result_dict[key]) for key in metric_keys[dimension]]
 
 
+def _single_line(value: str) -> str:
+    """Keep a value inside its heading or list item."""
+    return re.sub(r"[\r\n]+", " ", value)
+
+
+def _markdown_text(value: str) -> str:
+    """Escape prose without escaping the report's own Markdown."""
+    text = html.escape(_single_line(value).strip(), quote=False)
+    text = re.sub(r"([\\`*_\[\]~|#])", r"\\\1", text)
+    # A validation error or reason can start another list inside its bullet.
+    if text.startswith(("-", "+")):
+        return "\\" + text
+    return re.sub(r"^(\d{1,9})([.)])(?=\s|$)", r"\1\\\2", text)
+
+
+def _code_span(value: str) -> str:
+    """Backslash escapes do not work inside code spans. Use a longer delimiter."""
+    text = _single_line(value)
+    if not text:
+        return "<code></code>"
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    delimiter = "`" * (longest + 1)
+    # Markdown trims one padding space from each side of a non-blank span.
+    if (
+        text.startswith("`")
+        or text.endswith("`")
+        or (text.startswith(" ") and text.endswith(" ") and text.strip(" "))
+    ):
+        text = f" {text} "
+    return f"{delimiter}{text}{delimiter}"
+
+
 def _format_finding_line(finding: dict[str, Any]) -> str:
     details: list[str] = []
     for key in (
@@ -88,29 +122,32 @@ def _format_finding_line(finding: dict[str, Any]) -> str:
     ):
         value = finding.get(key)
         if value is not None:
-            details.append(f"{key}={value!r}")
+            details.append(f"{key}={_markdown_text(repr(value))}")
     meta = f" ({', '.join(details)})" if details else ""
-    return f"- **[{finding['severity']}]** `{finding['code']}`{meta}: {finding['explanation']}"
+    return (
+        f"- **[{finding['severity']}]** {_code_span(finding['code'])}{meta}: "
+        f"{_markdown_text(finding['explanation'])}"
+    )
 
 
 def _format_case_markdown(case: CaseEvaluationResult) -> list[str]:
-    lines: list[str] = [f"### Case: `{case.case_id}`", ""]
+    lines: list[str] = [f"### Case: {_code_span(case.case_id)}", ""]
     lines.append(f"- **Case status:** `{case.status}`")
     if case.scenario_id is not None:
-        lines.append(f"- **Scenario ID:** `{case.scenario_id}`")
+        lines.append(f"- **Scenario ID:** {_code_span(case.scenario_id)}")
     if case.trace_id is not None:
-        lines.append(f"- **Trace ID:** `{case.trace_id}`")
+        lines.append(f"- **Trace ID:** {_code_span(case.trace_id)}")
     if case.scenario_path is not None:
-        lines.append(f"- **Scenario path:** `{case.scenario_path}`")
+        lines.append(f"- **Scenario path:** {_code_span(case.scenario_path)}")
     if case.trace_path is not None:
-        lines.append(f"- **Trace path:** `{case.trace_path}`")
+        lines.append(f"- **Trace path:** {_code_span(case.trace_path)}")
     lines.append("")
 
     if case.validation_errors:
         lines.append("#### Validation Errors")
         lines.append("")
         for err in case.validation_errors:
-            lines.append(f"- {err}")
+            lines.append(f"- {_markdown_text(err)}")
         lines.append("")
 
     if case.execution_errors:
@@ -118,8 +155,8 @@ def _format_case_markdown(case: CaseEvaluationResult) -> list[str]:
         lines.append("")
         for exec_err in case.execution_errors:
             lines.append(
-                f"- `{exec_err.dimension}` (`{exec_err.evaluator_name}`): "
-                f"`{exec_err.error_type}`: {exec_err.message}"
+                f"- `{exec_err.dimension}` ({_code_span(exec_err.evaluator_name)}): "
+                f"{_code_span(exec_err.error_type)}: {_markdown_text(exec_err.message)}"
             )
         lines.append("")
 
@@ -127,8 +164,10 @@ def _format_case_markdown(case: CaseEvaluationResult) -> list[str]:
         lines.append("#### Trace Warnings")
         lines.append("")
         for warning in case.warnings:
-            event_note = f" (event `{warning.event_id}`)" if warning.event_id else ""
-            lines.append(f"- `{warning.code}`{event_note}: {warning.message}")
+            event_note = f" (event {_code_span(warning.event_id)})" if warning.event_id else ""
+            lines.append(
+                f"- {_code_span(warning.code)}{event_note}: {_markdown_text(warning.message)}"
+            )
         lines.append("")
 
     exec_error_by_dim = {err.dimension: err for err in case.execution_errors}
@@ -142,7 +181,8 @@ def _format_case_markdown(case: CaseEvaluationResult) -> list[str]:
             if dim_key in exec_error_by_dim:
                 exec_err = exec_error_by_dim[dim_key]
                 lines.append(
-                    f"- **Status:** `execution_error` (`{exec_err.error_type}`: {exec_err.message})"
+                    f"- **Status:** `execution_error` ({_code_span(exec_err.error_type)}: "
+                    f"{_markdown_text(exec_err.message)})"
                 )
             else:
                 lines.append("- **Status:** `not_run` (skipped due to case validation error)")
@@ -157,7 +197,8 @@ def _format_case_markdown(case: CaseEvaluationResult) -> list[str]:
             status_note = " — partially evaluated"
 
         lines.append(
-            f"- **Evaluator:** `{dim_result['evaluator_name']}` v{dim_result['evaluator_version']}"
+            f"- **Evaluator:** {_code_span(dim_result['evaluator_name'])} "
+            f"v{_markdown_text(dim_result['evaluator_version'])}"
         )
         lines.append(f"- **Status:** `{status}`{status_note}")
         lines.append("- **Metrics:**")
@@ -168,7 +209,7 @@ def _format_case_markdown(case: CaseEvaluationResult) -> list[str]:
         if reasons:
             lines.append("- **Not evaluated reasons:**")
             for reason in reasons:
-                lines.append(f"  - {reason}")
+                lines.append(f"  - {_markdown_text(reason)}")
 
         findings = dim_result.get("findings", [])
         if findings:
@@ -187,11 +228,11 @@ def format_report_markdown(report: EvaluationRunReport) -> str:
     lines: list[str] = [
         "# EvalForge Evaluation Report",
         "",
-        f"- **Framework:** `{report.framework_name}` v{report.framework_version}",
+        f"- **Framework:** `{report.framework_name}` v{_markdown_text(report.framework_version)}",
         f"- **Schema version:** `{report.schema_version}`",
     ]
     if report.evaluated_at is not None:
-        lines.append(f"- **Evaluated at:** `{report.evaluated_at}`")
+        lines.append(f"- **Evaluated at:** {_code_span(report.evaluated_at)}")
     lines.extend(
         [
             "",
