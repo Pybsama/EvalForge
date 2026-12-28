@@ -81,6 +81,39 @@ def test_match_by_target_and_count_duplicates(
     assert f"{field}='shared'" in markdown
 
 
+@pytest.mark.parametrize(
+    ("field", "new_value"),
+    [("argument_path", "/units"), ("interaction_id", "forecast"), ("attempt", 2)],
+)
+def test_changing_one_part_of_a_finding_target(
+    weather: CaseEvaluationResult, field: str, new_value: str | int
+) -> None:
+    def report(target: dict[str, str | int]) -> EvaluationRunReport:
+        data = weather.model_dump()
+        for result in data["evaluators"].values():
+            result["findings"] = []
+        data["evaluators"]["tool_arguments"]["findings"] = [
+            {
+                "code": "argument_value_mismatch",
+                "severity": "error",
+                "explanation": "Unexpected value",
+                **target,
+            }
+        ]
+        return _report(CaseEvaluationResult.model_validate(data))
+
+    old: dict[str, str | int] = {
+        "argument_path": "/city",
+        "interaction_id": "weather",
+        "attempt": 1,
+    }
+    new = {**old, field: new_value}
+    case = compare_reports(report(old), report(new)).cases[0]
+    assert not case.unchanged_findings
+    assert [f.target for f in case.resolved_findings] == [old]
+    assert [f.target for f in case.new_findings] == [new]
+
+
 def test_same_code_in_different_dimensions_does_not_match(weather: CaseEvaluationResult) -> None:
     def report(dimension: str) -> EvaluationRunReport:
         data = weather.model_dump()
