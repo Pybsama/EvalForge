@@ -42,6 +42,8 @@ class TaskCompletionFinding(StrictResultModel):
         "missing_final_response",
         "missing_required_field",
         "missing_required_phrase",
+        "missing_exact_value",
+        "exact_value_mismatch",
         "numeric_check_failed",
         "required_fact_mismatch",
         "missing_fact_source",
@@ -75,7 +77,9 @@ def _metric(numerator: int, denominator: int) -> TaskCompletionMetric:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+    if isinstance(value, int):
+        return not isinstance(value, bool)
+    return isinstance(value, float) and isfinite(value)
 
 
 def _json_values_equal(observed: Any, expected: Any) -> bool:
@@ -118,7 +122,7 @@ def evaluate_task_completion(
     trace: Trace,
     scenario: BenchmarkScenario,
 ) -> TaskCompletionResult:
-    """Evaluate expected response fields, phrases, numeric checks, and required facts."""
+    """Evaluate response fields, phrases, exact values, numeric checks, and required facts."""
     if not isinstance(trace, Trace):
         raise TypeError("trace must be an EvalForge Trace")
     if not isinstance(scenario, BenchmarkScenario):
@@ -150,12 +154,12 @@ def evaluate_task_completion(
     response_spec = scenario.expected_outcome.response
     required_fields = response_spec.required_fields
     required_phrases = response_spec.required_phrases
+    exact_checks = response_spec.exact_checks
     numeric_checks = response_spec.numeric_checks
     required_facts = response_spec.required_facts
 
-    total_declared = (
-        len(required_fields) + len(required_phrases) + len(numeric_checks) + len(required_facts)
-    )
+    declared_outcomes = len(exact_checks) + len(numeric_checks) + len(required_facts)
+    total_declared = len(required_fields) + len(required_phrases) + declared_outcomes
     if total_declared == 0:
         return TaskCompletionResult(
             evaluator_name=EVALUATOR_NAME,
@@ -189,7 +193,7 @@ def evaluate_task_completion(
             status="completed",
             required_field_coverage=_metric(0, len(required_fields)),
             required_phrase_coverage=_metric(0, len(required_phrases)),
-            outcome_check_accuracy=_metric(0, len(numeric_checks) + len(required_facts)),
+            outcome_check_accuracy=_metric(0, declared_outcomes),
             findings=[
                 TaskCompletionFinding(
                     code="missing_final_response",
@@ -247,6 +251,26 @@ def evaluate_task_completion(
 
     outcome_num = 0
     outcome_den = 0
+
+    for exact in exact_checks:
+        outcome_den += 1
+        present, value = _resolve_optional(response_data, exact.path)
+        if present and _json_values_equal(value, exact.expected):
+            outcome_num += 1
+            continue
+
+        findings.append(
+            TaskCompletionFinding(
+                code="exact_value_mismatch" if present else "missing_exact_value",
+                severity="error",
+                path=exact.path,
+                explanation=(
+                    f"Value at {exact.path} in final_response.data differs from the expected value."
+                    if present
+                    else f"Path {exact.path} is missing from final_response.data."
+                ),
+            )
+        )
 
     for check in numeric_checks:
         outcome_den += 1

@@ -10,11 +10,37 @@ provider-neutral, and does not use an LLM judge.
   `len(required_fields)`.
 - `required_phrase_coverage`: `required_phrases` found as case-sensitive literal substrings in
   `final_response.text` / `len(required_phrases)`.
-- `outcome_check_accuracy`: passed `numeric_checks` (inclusive `Decimal` tolerance) and
+- `outcome_check_accuracy`: passed `exact_checks`, `numeric_checks` (inclusive `Decimal` tolerance) and
   `required_facts` (observed successful tool result `source_path` matching `final_response.data`
   `response_path`) / evaluated checks.
 
 A zero denominator produces `score: null`.
+
+## Exact value checks
+
+For a task that returns a status and a list of items, a scenario can include this fragment:
+
+```json
+{
+  "expected_outcome": {
+    "response": {
+      "exact_checks": [
+        {"path": "/status", "expected": "complete"},
+        {"path": "/items/0/available", "expected": true}
+      ]
+    }
+  }
+}
+```
+
+Each path is a JSON Pointer relative to `final_response.data`. For
+`{"status": "complete", "items": [{"available": 1}]}`, the first check passes and the
+second fails because a number differs from a boolean. Each check counts once in
+`outcome_check_accuracy`. Omitting `exact_checks` adds no checks.
+
+Objects must have the same keys and values, regardless of key order. Arrays must match
+in order. The same JSON type rules apply recursively. Numbers compare by value without
+tolerance. An expected `null` matches only an explicit `null` at the requested path.
 
 ## Partial traces and missing data
 
@@ -31,6 +57,8 @@ A zero denominator produces `score: null`.
 - `missing_final_response` (`error`): `complete` trace lacks `final_response`.
 - `missing_required_field` (`error`): required field is absent or `null`.
 - `missing_required_phrase` (`error`): required literal phrase is absent from `final_response.text`.
+- `missing_exact_value` (`error`): the exact check's path is absent from `final_response.data`.
+- `exact_value_mismatch` (`error`): the path exists but its value differs from the expectation.
 - `numeric_check_failed` (`error`): numeric value is missing, non-numeric, or outside tolerance.
 - `required_fact_mismatch` (`error`): `final_response.data` differs from observed tool result fact.
 - `missing_fact_source` (`error` or `warning`): source tool result is missing/failed or ambiguous.

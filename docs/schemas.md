@@ -79,6 +79,9 @@ Response checks apply to `final_response`:
 - `required_fields` are JSON Pointer paths in structured `final_response.data`. A field must
   exist and be non-null.
 - `required_phrases` are literal, case-sensitive substrings in `final_response.text`.
+- `exact_checks` compare a JSON Pointer in `final_response.data` with an expected JSON value.
+  A missing path fails even when the expected value is `null`. See the
+  [task-completion example](task-completion.md#exact-value-checks).
 - `numeric_checks` target a structured data path and pass when the absolute difference from the
   expected value is no greater than the non-negative tolerance.
 - `required_facts` compare a path in an expected tool interaction's result with a path in

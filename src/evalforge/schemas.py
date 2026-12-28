@@ -684,6 +684,16 @@ class ExpectedToolInteraction(StrictModel):
         return self
 
 
+class ExactCheck(StrictModel):
+    path: JsonPointer
+    expected: JsonValue
+
+    @field_validator("path")
+    @classmethod
+    def valid_path(cls, value: str) -> str:
+        return _validate_json_pointer(value)
+
+
 class NumericCheck(StrictModel):
     path: JsonPointer
     expected: FiniteNumber
@@ -724,6 +734,7 @@ class RequiredFact(StrictModel):
 class ResponseChecks(StrictModel):
     required_fields: list[JsonPointer] = Field(default_factory=list)
     required_phrases: list[NonEmptyText] = Field(default_factory=list)
+    exact_checks: list[ExactCheck] = Field(default_factory=list)
     numeric_checks: list[NumericCheck] = Field(default_factory=list)
     required_facts: list[RequiredFact] = Field(default_factory=list)
 

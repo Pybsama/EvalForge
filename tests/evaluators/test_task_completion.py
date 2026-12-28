@@ -81,6 +81,99 @@ def test_missing_final_response_in_complete_and_partial_traces() -> None:
     assert partial_result.findings == []
 
 
+def test_exact_checks_resolve_pointers_and_distinguish_missing_from_null() -> None:
+    scenario = base_scenario().model_dump(mode="json")
+    scenario["expected_outcome"]["response"] = {
+        "exact_checks": [
+            {"path": "/a~1b/1", "expected": None},
+            {"path": "/a~1b/0/~0key", "expected": None},
+            {"path": "/status", "expected": "complete"},
+            {"path": "/summary", "expected": {"counts": [2, 3], "done": True}},
+        ]
+    }
+    data = base_trace_data()
+    data["final_response"] = {
+        "data": {
+            "a/b": [{"~key": None}],
+            "status": "pending",
+            "summary": {"done": True, "counts": [2, 3]},
+        }
+    }
+    trace = Trace.model_validate(data)
+    result = evaluate_task_completion(trace, BenchmarkScenario.model_validate(scenario))
+    assert result.outcome_check_accuracy.model_dump() == {
+        "numerator": 2,
+        "denominator": 4,
+        "score": 0.5,
+    }
+    assert [(finding.code, finding.path) for finding in result.findings] == [
+        ("exact_value_mismatch", "/status"),
+        ("missing_exact_value", "/a~1b/1"),
+    ]
+    scenario["expected_outcome"]["response"]["exact_checks"].reverse()
+    assert evaluate_task_completion(trace, BenchmarkScenario.model_validate(scenario)) == result
+
+
+@pytest.mark.parametrize(
+    ("actual", "expected"),
+    [(True, 1), (0, False), ("2", 2), ({"values": [1]}, {"values": [True]})],
+)
+def test_exact_checks_preserve_json_types_alongside_existing_checks(actual, expected) -> None:
+    scenario = base_scenario().model_dump(mode="json")
+    scenario["expected_outcome"]["response"]["exact_checks"] = [
+        {"path": "/value", "expected": expected}
+    ]
+    data = base_trace_data()
+    data["final_response"]["data"]["value"] = actual
+    result = evaluate_task_completion(
+        Trace.model_validate(data), BenchmarkScenario.model_validate(scenario)
+    )
+    assert result.outcome_check_accuracy.score == 3 / 4
+    assert finding_codes(result) == ["exact_value_mismatch"]
+
+
+def test_exact_checks_compare_large_integers_without_float_conversion() -> None:
+    spec = base_scenario().model_dump(mode="json")
+    spec["expected_outcome"]["response"] = {
+        "exact_checks": [{"path": "/count", "expected": 10**309}]
+    }
+    scenario = BenchmarkScenario.model_validate(spec)
+    data = base_trace_data()
+    for count, score in [(10**309, 1.0), (10**309 + 1, 0.0)]:
+        data["final_response"] = {"data": {"count": count}}
+        result = evaluate_task_completion(Trace.model_validate(data), scenario)
+        assert result.outcome_check_accuracy.score == score
+
+
+def test_exact_checks_with_missing_response_or_data() -> None:
+    spec = base_scenario().model_dump(mode="json")
+    spec["expected_outcome"]["response"] = {"exact_checks": [{"path": "/status", "expected": None}]}
+    scenario = BenchmarkScenario.model_validate(spec)
+    data = base_trace_data()
+    data["final_response"] = {"text": "Done"}
+    text_only = evaluate_task_completion(Trace.model_validate(data), scenario)
+    assert finding_codes(text_only) == ["missing_exact_value"]
+
+    data["final_response"] = None
+    complete = evaluate_task_completion(Trace.model_validate(data), scenario)
+    assert complete.outcome_check_accuracy.denominator == 1
+    assert complete.outcome_check_accuracy.score == 0.0
+    assert finding_codes(complete) == ["missing_final_response"]
+
+    data["capture_status"] = "partial"
+    partial = evaluate_task_completion(Trace.model_validate(data), scenario)
+    assert partial.status == "not_evaluated"
+    assert partial.outcome_check_accuracy.score is None
+    assert partial.findings == []
+
+
+def test_exact_checks_reject_invalid_pointer_escapes() -> None:
+    spec = base_scenario().model_dump(mode="json")
+    spec["expected_outcome"]["response"] = {"exact_checks": [{"path": "/bad~2", "expected": 1}]}
+    with pytest.raises(ValidationError, match="invalid '~' escape"):
+        BenchmarkScenario.model_validate(spec)
+
+
 def test_numeric_tolerance_boundaries_and_invalid_numeric_values() -> None:
     scenario = base_scenario()
     # Expected 89.6 +/- 0.1 => [89.5, 89.7] inclusive
